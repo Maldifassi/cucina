@@ -1,115 +1,99 @@
 import streamlit as st
 from groq import Groq
+from tavily import TavilyClient
+if "pantry" not in st.session_state:
+    st.session_state.pantry = {}
 import json
 
-# --- CONFIGURAZIONE E STILE ---
-st.set_page_config(page_title="Chef Assistant AI - Engineering Approach", layout="wide")
-
-# Client Groq (utilizzando la tua chiave API)
+# --- CONFIGURAZIONE ---
+st.set_page_config(page_title="Chef Pro AI - Tavily Search", layout="wide")
 client = Groq(api_key=st.secrets["GROQ_API_KEY"])
+tavily = TavilyClient(api_key=st.secrets["TAVILY_API_KEY"])
 MODEL_NAME = "llama-3.3-70b-versatile"
 
-# --- INIZIALIZZAZIONE STATO (Chip Huyen: Explicit State Management) ---
+# --- STATO (AI Engineering Principles) ---
 if "messages" not in st.session_state:
     st.session_state.messages = []
 if "pantry" not in st.session_state:
-    # Struttura: {nome_ingrediente: {"quantity": str, "expires_soon": bool}}
     st.session_state.pantry = {}
 if "profile" not in st.session_state:
-    # Struttura: {"dislikes": [], "health_constraints": []}
     st.session_state.profile = {"dislikes": [], "health_constraints": []}
 
-# --- FUNZIONI DI SUPPORTO ---
-def update_internal_state(data):
-    """Aggiorna lo stato strutturato della dispensa e del profilo utente."""
+# --- FUNZIONI CORE ---
+def search_italian_recipes(items):
+    """Esegue una ricerca agentica su Tavily per ricette autentiche."""
+    query = f"ricette tradizionali cucina italiana autentica con {', '.join(items)}"
+    try:
+        results = tavily.search(
+            query=query,
+            search_depth="advanced",
+            include_domains=["giallozafferano.it", "cucchiaio.it", "lacucinaitaliana.it"],
+            max_results=3
+        )
+        return results['results']
+    except Exception:
+        return []
+
+def update_state(data):
+    """Aggiorna la sidebar e la memoria strutturata dell'agente."""
     if "ingredients" in data:
         for item in data["ingredients"]:
-            name = item["name"].lower().strip()
-            # Gestione robusta dei booleani per evitare errori 400
-            expires = item.get("expires_soon", False)
-            if not isinstance(expires, bool): expires = False
-            
-            st.session_state.pantry[name] = {
+            st.session_state.pantry[item["name"].lower()] = {
                 "quantity": item.get("quantity", "non specificata"),
-                "expires_soon": expires
+                "expires_soon": item.get("expires_soon", False)
             }
-    
     if "dislikes" in data:
-        new_dislikes = [d.lower() for d in data["dislikes"]]
-        st.session_state.profile["dislikes"] = list(set(st.session_state.profile["dislikes"] + new_dislikes))
-        
+        st.session_state.profile["dislikes"] = list(set(st.session_state.profile["dislikes"] + data["dislikes"]))
     if "health_constraints" in data:
-        new_constraints = [c.lower() for c in data["health_constraints"]]
-        st.session_state.profile["health_constraints"] = list(set(st.session_state.profile["health_constraints"] + new_constraints))
+        st.session_state.profile["health_constraints"] = list(set(st.session_state.profile["health_constraints"] + data["health_constraints"]))
 
-# --- SIDEBAR: TRASPARENZA DELLO STATO ---
+# --- UI SIDEBAR ---
 def render_sidebar():
-    st.sidebar.title("🛠️ Stato dell'Agente")
-    st.sidebar.markdown("Visualizzazione in tempo reale delle informazioni estratte.")
-    
-    st.sidebar.subheader("🛒 Dispensa & Frigo")
-    if not st.session_state.pantry:
-        st.sidebar.info("Nessun ingrediente rilevato.")
-    else:
+    st.sidebar.title("🇮🇹 Dispensa Digitale")
+    with st.sidebar.expander("🛒 Ingredienti", expanded=True):
+        if not st.session_state.pantry: st.write("Vuota")
         for ing, info in st.session_state.pantry.items():
-            scadenza = "🔴 **SCADE PRESTO**" if info["expires_soon"] else "🟢"
-            st.sidebar.markdown(f"**{ing.capitalize()}**")
-            st.sidebar.write(f"- Quantità: {info['quantity']}")
-            st.sidebar.write(f"- Stato: {scadenza}")
-            st.sidebar.divider()
+            scad = "🔴" if info["expires_soon"] else "🟢"
+            st.sidebar.markdown(f"{scad} **{ing.capitalize()}**")
+            st.sidebar.caption(f"Quantità: {info['quantity']}")
+    
+    with st.sidebar.expander("👤 Vincoli & Salute", expanded=True):
+        st.sidebar.write(f"**No:** {', '.join(st.session_state.profile['dislikes']) or 'Nessuna'}")
+        st.sidebar.write(f"**Salute:** {', '.join(st.session_state.profile['health_constraints']) or 'Nessuna'}")
 
-    st.sidebar.subheader("👤 Profilo Utente")
-    if st.session_state.profile["dislikes"]:
-        st.sidebar.error(f"**Dispiace:** {', '.join(st.session_state.profile['dislikes'])}")
-    if st.session_state.profile["health_constraints"]:
-        st.sidebar.warning(f"**Vincoli Salute:** {', '.join(st.session_state.profile['health_constraints'])}")
+# --- PROMPT DI SISTEMA ---
+SYSTEM_PROMPT = f"""
+Sei un Executive Chef esperto in cucina italiana. Segui un approccio di AI Engineering:
+1. RACCOLTA: Usa 'extract_info' per mappare ingredienti, quantità e vincoli. 
+2. INTERAZIONE: Sii conversazionale. Chiedi chiarimenti su quantità e scadenze se mancano.
+3. RICERCA: Non inventare ricette se non sei sicuro della tradizione. Usa i dati di Tavily per garantire l'autenticità italiana.
+4. RIGORE: Usa solo ciò che l'utente ha. Dai priorità assoluta agli ingredienti in scadenza (🔴).
+5. DETTAGLIO: Fornisci ricette passo-passo ultra-dettagliate (tempi, segnali visivi, tecniche).
 
-# --- PROMPT DI SISTEMA (CORE LOGIC) ---
-def get_system_prompt():
-    return f"""
-Sei un Assistente Intelligent per la cucina professionale. Segui le indicazioni di 'AI Engineering' di Chip Huyen.
-Il tuo obiettivo è accompagnare l'utente dal caos informativo a una proposta di 3 ricette concrete.
-
-REGOLE DI INTERAZIONE:
-1. RACCOLTA DATI: Non fare assunzioni. Se l'utente dice di avere pasta, chiedi quanta e di che tipo. Chiedi sempre se ci sono ingredienti in scadenza.
-2. STATO CORRENTE (Usa questi dati per rispondere):
-   - Dispensa: {json.dumps(st.session_state.pantry)}
-   - Profilo: {json.dumps(st.session_state.profile)}
-3. VINCOLI SALUTE/GUSTO: Se l'utente dichiara un vincolo (es. intolleranza al lattosio), memorizzalo e assicurati che le ricette lo rispettino rigorosamente.
-4. CRITERI PER PROPORRE RICETTE: Proponi 3 ricette SOLO quando hai almeno 3 ingredienti chiari (con quantità) e hai verificato la presenza di basi (olio, sale, acqua). 
-   Se mancano info, continua a porre domande mirate.
-5. DETTAGLIO RICETTE: Quando proponi le ricette, sii estremamente minuzioso. Spiega:
-   - Nome del piatto e tempo.
-   - Ingredienti esatti basati sulla dispensa.
-   - Istruzioni passo-passo (fuoco, segnali visivi, tecniche).
-   - Dai priorità agli ingredienti contrassegnati come 'expires_soon'.
-
-OUTPUT TOOL: Usa 'extract_info' ogni volta che l'utente fornisce nuove informazioni.
+STATO ATTUALE:
+Dispensa: {json.dumps(st.session_state.pantry)}
+Profilo: {json.dumps(st.session_state.profile)}
 """
 
-# --- UI PRINCIPALE ---
-st.title("👨‍🍳 Kitchen AI Agent")
-st.markdown("*Basato sui principi di AI Engineering: Stato Esplicito e Tool Calling.*")
-
+# --- INTERFACCIA CHAT ---
+st.title("👨‍🍳 Chef Assistente (Tavily AI)")
 render_sidebar()
 
-# Visualizzazione Chat
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
 
-# Chat Input
-if prompt := st.chat_input("Ciao! Ho della pasta e del pomodoro..."):
+if prompt := st.chat_input("Ciao Chef! In frigo ho..."):
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
 
-    # Definizione del Tool (Function Calling)
+    # Definizione Tool
     tools = [{
         "type": "function",
         "function": {
             "name": "extract_info",
-            "description": "Estrae dati su ingredienti, quantità, scadenze e preferenze.",
+            "description": "Aggiorna la dispensa e i vincoli utente",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -121,8 +105,7 @@ if prompt := st.chat_input("Ciao! Ho della pasta e del pomodoro..."):
                                 "name": {"type": "string"},
                                 "quantity": {"type": "string"},
                                 "expires_soon": {"type": "boolean"}
-                            },
-                            "required": ["name", "expires_soon"]
+                            }
                         }
                     },
                     "dislikes": {"type": "array", "items": {"type": "string"}},
@@ -132,38 +115,38 @@ if prompt := st.chat_input("Ciao! Ho della pasta e del pomodoro..."):
         }
     }]
 
-    try:
-        # Step 1: Estrazione entità
-        chat_completion = client.chat.completions.create(
-            model=MODEL_NAME,
-            messages=[{"role": "system", "content": get_system_prompt()}] + st.session_state.messages,
-            tools=tools,
-            tool_choice="auto"
-        )
+    # Step 1: Estrazione e Analisi
+    res = client.chat.completions.create(
+        model=MODEL_NAME,
+        messages=[{"role": "system", "content": SYSTEM_PROMPT}] + st.session_state.messages,
+        tools=tools
+    )
 
-        response_msg = chat_completion.choices[0].message
+    if res.choices[0].message.tool_calls:
+        for tool_call in res.choices[0].message.tool_calls:
+            update_state(json.loads(tool_call.function.arguments))
         
-        # Se l'agente decide di usare il tool per aggiornare lo stato
-        if response_msg.tool_calls:
-            for tool_call in response_msg.tool_calls:
-                extracted_data = json.loads(tool_call.function.arguments)
-                update_internal_state(extracted_data)
+        # Step 2: Decisione Agente (Cerca se ha abbastanza ingredienti)
+        if len(st.session_state.pantry) >= 3:
+            search_context = search_italian_recipes(list(st.session_state.pantry.keys()))
+            context_text = "\n".join([f"Ricetta: {r['content']}" for r in search_context])
             
-            # Step 2: Generazione risposta conversazionale basata sul nuovo stato
-            second_completion = client.chat.completions.create(
+            # Step 3: Generazione Finale
+            final_res = client.chat.completions.create(
                 model=MODEL_NAME,
-                messages=[{"role": "system", "content": get_system_prompt()}] + st.session_state.messages
+                messages=[
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": prompt},
+                    {"role": "system", "content": f"Usa queste fonti reali per le 3 ricette: {context_text}"}
+                ]
             )
-            final_text = second_completion.choices[0].message.content
+            msg_text = final_res.choices[0].message.content
         else:
-            final_text = response_msg.content
+            msg_text = "Ho aggiunto tutto alla dispensa! Ma per farti una proposta di cucina italiana degna di nota, avrei bisogno di sapere se hai altri ingredienti o condimenti (olio, spezie, basi)."
+    else:
+        msg_text = res.choices[0].message.content
 
-        # Visualizzazione risposta
-        with st.chat_message("assistant"):
-            st.markdown(final_text)
-        
-        st.session_state.messages.append({"role": "assistant", "content": final_text})
-        st.rerun()
-
-    except Exception as e:
-        st.error(f"Errore durante l'elaborazione: {e}")
+    with st.chat_message("assistant"):
+        st.markdown(msg_text)
+    st.session_state.messages.append({"role": "assistant", "content": msg_text})
+    st.rerun()
